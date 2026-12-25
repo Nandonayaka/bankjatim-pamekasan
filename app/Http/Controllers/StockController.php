@@ -4,6 +4,8 @@ namespace App\Http\Controllers;
 
 use App\Models\Inventory;
 use App\Models\Item;
+use App\Models\Purchase;
+use App\Models\Sale;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -13,90 +15,97 @@ class StockController extends Controller
     public function index(Request $request)
     {
         $search = $request->get('search', '');
-        $month  = $request->get('month', Carbon::now()->format('Y-m'));
+        $today = Carbon::today();
+        $baseQuery = Item::query()
+            ->whereHas('purchases', fn ($query) => $query->whereDate('transaction_date', '<=', $today))
+            ->withSum([
+                'purchases as total_purchased' => fn ($query) => $query->whereDate('transaction_date', '<=', $today),
+            ], 'quantity')
+            ->withSum([
+                'sales as total_sold' => fn ($query) => $query->whereDate('transaction_date', '<=', $today),
+            ], 'quantity')
+            ->addSelect([
+                'latest_stock_date' => Inventory::select('stock_date')
+                    ->whereColumn('item_id', 'items.id')
+                    ->whereDate('stock_date', '<=', $today)
+                    ->orderByDesc('stock_date')
+                    ->limit(1),
+                'current_stock' => Inventory::select('final_stock')
+                    ->whereColumn('item_id', 'items.id')
+                    ->whereDate('stock_date', '<=', $today)
+                    ->orderByDesc('stock_date')
+                    ->limit(1),
+            ])
+            ->orderBy('item_name');
 
-        $query = Inventory::with('item')
-            ->where('period', $month)
-            ->orderByDesc('stock_date')
-            ->orderByDesc('created_at');
-
-        if ($search) {
-            $query->whereHas('item', fn($q) => $q->where('item_name', 'like', "%{$search}%"));
+        if ($search !== '') {
+            $baseQuery->where('item_name', 'like', "%{$search}%");
         }
 
-        $stocks   = $query->paginate(15)->withQueryString();
-        $allItems = Item::orderBy('item_name')->get();
+        $stocks = (clone $baseQuery)->paginate(15)->withQueryString();
+        $stocks->getCollection()->each(fn (Item $item) => $this->addStockAvailability($item));
+        $stockItems = (clone $baseQuery)->get()
+            ->each(fn (Item $item) => $this->addStockAvailability($item))
+            ->filter(fn (Item $item) => $item->available_to_stock > 0)
+            ->values();
 
-        $monthOptions = $this->monthOptions();
-
-        return view('stock.index', compact('stocks', 'allItems', 'search', 'month', 'monthOptions'));
+        return view('stock.index', compact('stocks', 'stockItems', 'search'));
     }
 
     public function store(Request $request)
     {
         $validated = $request->validate([
-            'stock_date'    => 'required|date',
-            'item_name'     => 'required|string|max:255',
-            'initial_stock' => 'required|integer|min:0',
+            'stock_date'    => 'required|date|before_or_equal:today',
+            'item_id'       => 'required|exists:items,id',
+            'quantity'      => 'required|integer|min:1',
         ]);
 
         $dateStr = Carbon::parse($validated['stock_date'])->toDateString();
-        $period  = Carbon::parse($dateStr)->format('Y-m');
 
-        DB::transaction(function () use ($validated, $dateStr) {
-            // Find existing item by name or create new one
-            $item = Item::whereRaw('LOWER(item_name) = ?', [strtolower(trim($validated['item_name']))])->first();
-            if (!$item) {
-                $item = Item::create([
-                    'item_name' => trim($validated['item_name']),
-                    'item_code' => 'BRG-' . str_pad(Item::count() + 1, 3, '0', STR_PAD_LEFT),
-                ]);
+        $result = DB::transaction(function () use ($validated, $dateStr) {
+            $inventory = Inventory::getOrCreateForDate($validated['item_id'], $dateStr);
+            $inventory = Inventory::whereKey($inventory->id)->lockForUpdate()->firstOrFail();
+
+            $purchased = (int) Purchase::where('item_id', $validated['item_id'])
+                ->whereDate('transaction_date', '<=', $dateStr)
+                ->sum('quantity');
+            $sold = (int) Sale::where('item_id', $validated['item_id'])
+                ->whereDate('transaction_date', '<=', $dateStr)
+                ->sum('quantity');
+            $availableToStock = max(0, $purchased - $sold - $inventory->final_stock);
+
+            if ((int) $validated['quantity'] > $availableToStock) {
+                return ['available' => $availableToStock];
             }
 
-            // Get or create inventory for item & date
-            $inv = Inventory::getOrCreateForDate($item->id, $dateStr);
-            $inv->initial_stock = (int) $validated['initial_stock'];
-            $inv->recalculate();
+            $inventory->total_in += (int) $validated['quantity'];
+            $inventory->recalculate();
+
+            return null;
         });
 
-        return redirect()->route('stock.index', ['month' => $period])
-            ->with('success', 'Data persediaan stok berhasil disimpan.');
-    }
-
-    public function update(Request $request, string $id)
-    {
-        $validated = $request->validate([
-            'initial_stock' => 'required|integer|min:0',
-        ]);
-
-        $inv = Inventory::findOrFail($id);
-
-        DB::transaction(function () use ($inv, $validated) {
-            $inv->initial_stock = (int) $validated['initial_stock'];
-            $inv->recalculate();
-        });
-
-        return redirect()->route('stock.index', ['month' => $inv->period])
-            ->with('success', 'Sisa barang berhasil diperbarui.');
-    }
-
-    public function destroy(string $id)
-    {
-        $inv = Inventory::findOrFail($id);
-        $period = $inv->period;
-        $inv->delete();
-
-        return redirect()->route('stock.index', ['month' => $period])
-            ->with('success', 'Data stok berhasil dihapus.');
-    }
-
-    private function monthOptions(): array
-    {
-        $options = [];
-        for ($i = 11; $i >= 0; $i--) {
-            $m         = Carbon::now()->subMonths($i);
-            $options[] = ['value' => $m->format('Y-m'), 'label' => $m->translatedFormat('F Y')];
+        if ($result !== null) {
+            $message = 'Jumlah melebihi barang kulakan yang belum dialokasikan. Tersedia '
+                . number_format($result['available'], 0, ',', '.') . ' pcs.';
+            return back()->withInput()->with(
+                'error',
+                $message
+            )->with(
+                'stock_error',
+                $message
+            );
         }
-        return $options;
+
+        return redirect()->route('stock.index')
+            ->with('success', 'Barang berhasil ditambahkan ke stok siap jual.');
+    }
+
+    private function addStockAvailability(Item $item): void
+    {
+        $item->current_stock = (int) ($item->current_stock ?? 0);
+        $item->available_to_stock = max(
+            0,
+            (int) ($item->total_purchased ?? 0) - (int) ($item->total_sold ?? 0) - $item->current_stock
+        );
     }
 }

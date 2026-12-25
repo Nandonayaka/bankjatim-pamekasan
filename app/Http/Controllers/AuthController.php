@@ -37,15 +37,27 @@ class AuthController extends Controller
             ]);
         }
 
-        // Attempt login using username field
-        if (Auth::attempt(['username' => $request->username, 'password' => $request->password], $remember)) {
+        // Attempt login using username or email field
+        $credentials = [
+            'password' => $request->password,
+        ];
+
+        if (filter_var($request->username, FILTER_VALIDATE_EMAIL)) {
+            $credentials['email'] = $request->username;
+        } else {
+            $credentials['username'] = $request->username;
+        }
+
+        if (Auth::attempt($credentials, $remember)
+            || Auth::attempt(['username' => $request->username, 'password' => $request->password], $remember)
+            || Auth::attempt(['email' => $request->username, 'password' => $request->password], $remember)) {
             $request->session()->regenerate();
             return redirect()->intended(route('dashboard'))
                 ->with('success', 'Selamat datang kembali, ' . Auth::user()->name);
         }
 
         return back()->withErrors([
-            'username' => 'Username atau kata sandi yang Anda masukkan salah.',
+            'username' => 'Username/Email atau kata sandi yang Anda masukkan salah.',
         ])->onlyInput('username');
     }
 

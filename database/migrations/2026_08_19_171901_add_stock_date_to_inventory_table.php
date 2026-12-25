@@ -15,8 +15,14 @@ return new class extends Migration
             });
         }
 
-        // Fill existing stock_date from period
-        DB::statement("UPDATE inventory SET stock_date = STR_TO_DATE(CONCAT(period, '-01'), '%Y-%m-%d') WHERE stock_date IS NULL");
+        // Fill existing stock dates using dates supported by the active database driver.
+        DB::table('inventory')->whereNull('stock_date')->get(['id', 'period'])->each(function ($inventory) {
+            DB::table('inventory')->where('id', $inventory->id)->update([
+                'stock_date' => Carbon\Carbon::createFromFormat('Y-m', $inventory->period)
+                    ->startOfMonth()
+                    ->toDateString(),
+            ]);
+        });
 
         try {
             Schema::table('inventory', function (Blueprint $table) {

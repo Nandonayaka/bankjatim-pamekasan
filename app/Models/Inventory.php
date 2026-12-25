@@ -6,6 +6,7 @@ use Carbon\Carbon;
 use Illuminate\Database\Eloquent\Concerns\HasUuids;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\UniqueConstraintViolationException;
 
 class Inventory extends Model
 {
@@ -54,10 +55,28 @@ class Inventory extends Model
         $dateStr = Carbon::parse($dateStr)->toDateString();
         $period  = Carbon::parse($dateStr)->format('Y-m');
 
-        $inv = self::firstOrCreate(
-            ['item_id' => $itemId, 'stock_date' => $dateStr],
-            ['period' => $period, 'initial_stock' => 0, 'total_in' => 0, 'total_out' => 0, 'final_stock' => 0]
-        );
+        $inventoryForDate = fn () => self::where('item_id', $itemId)
+            ->whereDate('stock_date', $dateStr);
+        $inv = $inventoryForDate()->first();
+
+        if (!$inv) {
+            try {
+                $inv = self::create([
+                    'item_id' => $itemId,
+                    'stock_date' => $dateStr,
+                    'period' => $period,
+                    'initial_stock' => 0,
+                    'total_in' => 0,
+                    'total_out' => 0,
+                    'final_stock' => 0,
+                ]);
+            } catch (UniqueConstraintViolationException $exception) {
+                $inv = $inventoryForDate()->first();
+                if (!$inv) {
+                    throw $exception;
+                }
+            }
+        }
 
         // If new date record, carry over final_stock from previous date record as initial_stock
         if ($inv->wasRecentlyCreated) {

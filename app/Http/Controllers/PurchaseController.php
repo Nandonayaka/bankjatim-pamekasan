@@ -2,9 +2,10 @@
 
 namespace App\Http\Controllers;
 
-use App\Models\Inventory;
 use App\Models\Item;
+use App\Models\Inventory;
 use App\Models\Purchase;
+use App\Models\Sale;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -28,17 +29,17 @@ class PurchaseController extends Controller
             try {
                 $start = Carbon::createFromFormat('Y-m', $month)->startOfMonth();
                 $end   = Carbon::createFromFormat('Y-m', $month)->endOfMonth();
-                $query->whereBetween('transaction_date', [$start, $end]);
+                $query->where('transaction_date', '>=', $start->toDateString())
+                    ->where('transaction_date', '<', $end->addDay()->toDateString());
             } catch (\Exception $e) {
                 // ignore
             }
         }
 
         $purchases = $query->paginate(15)->withQueryString();
-        $items     = Item::orderBy('item_name')->get();
         $monthOptions = $this->monthOptions();
 
-        return view('purchases.index', compact('purchases', 'items', 'search', 'month', 'monthOptions'));
+        return view('purchases.index', compact('purchases', 'search', 'month', 'monthOptions'));
     }
 
     public function store(Request $request)
@@ -47,7 +48,7 @@ class PurchaseController extends Controller
             'transaction_date' => 'required|date',
             'item_name'        => 'required|string|max:255',
             'quantity'         => 'required|integer|min:1',
-            'total_amount'     => 'required|numeric|min:0',
+            'unit_price'       => 'required|numeric|min:0',
         ]);
 
         // Find existing item by name (case-insensitive) or create new one
@@ -59,52 +60,55 @@ class PurchaseController extends Controller
             ]);
         }
 
-        $unitPrice = $validated['quantity'] > 0 ? ($validated['total_amount'] / $validated['quantity']) : 0;
+        $unitPrice = (float) $validated['unit_price'];
+        $totalAmount = $unitPrice * (int) $validated['quantity'];
 
-        DB::transaction(function () use ($validated, $item, $unitPrice) {
+        DB::transaction(function () use ($validated, $item, $unitPrice, $totalAmount) {
             Purchase::create([
                 'item_id'          => $item->id,
                 'transaction_date' => $validated['transaction_date'],
                 'quantity'         => $validated['quantity'],
                 'unit_price'       => $unitPrice,
-                'total_amount'     => $validated['total_amount'],
+                'total_amount'     => $totalAmount,
             ]);
-
-            // Update inventory
-            $inv = Inventory::getOrCreateForDate($item->id, $validated['transaction_date']);
-            $inv->total_in += $validated['quantity'];
-            $inv->recalculate();
         });
 
         return redirect()->route('purchases.index')
-            ->with('success', 'Data kulaan berhasil ditambahkan.');
+            ->with('success', 'Data kulakan berhasil ditambahkan.');
     }
 
     public function destroy(string $id)
     {
-        $purchase = Purchase::findOrFail($id);
+        $canDelete = DB::transaction(function () use ($id) {
+            $purchase = Purchase::whereKey($id)->lockForUpdate()->firstOrFail();
+            $remainingPurchases = (int) Purchase::where('item_id', $purchase->item_id)
+                ->where('id', '!=', $purchase->id)
+                ->sum('quantity');
+            $sold = (int) Sale::where('item_id', $purchase->item_id)->sum('quantity');
+            $currentStock = (int) (Inventory::where('item_id', $purchase->item_id)
+                ->whereDate('stock_date', '<=', Carbon::today())
+                ->orderByDesc('stock_date')
+                ->lockForUpdate()
+                ->value('final_stock') ?? 0);
 
-        DB::transaction(function () use ($purchase) {
-            $inv = Inventory::where('item_id', $purchase->item_id)
-                ->where('stock_date', $purchase->transaction_date->toDateString())
-                ->first();
-
-            if (!$inv) {
-                $inv = Inventory::where('item_id', $purchase->item_id)
-                    ->where('period', $purchase->transaction_date->format('Y-m'))
-                    ->first();
-            }
-
-            if ($inv) {
-                $inv->total_in = max(0, $inv->total_in - $purchase->quantity);
-                $inv->recalculate();
+            if ($remainingPurchases < $sold + $currentStock) {
+                return false;
             }
 
             $purchase->delete();
+
+            return true;
         });
 
+        if (!$canDelete) {
+            return back()->with(
+                'error',
+                'Kulakan tidak dapat dihapus karena barangnya sudah dialokasikan ke stok atau terjual.'
+            );
+        }
+
         return redirect()->route('purchases.index')
-            ->with('success', 'Data kulaan berhasil dihapus.');
+            ->with('success', 'Data kulakan berhasil dihapus.');
     }
 
     private function monthOptions(): array
