@@ -2,9 +2,11 @@
 
 namespace App\Models;
 
+use Carbon\Carbon;
 use Illuminate\Database\Eloquent\Concerns\HasUuids;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\UniqueConstraintViolationException;
 
 class Inventory extends Model
 {
@@ -14,6 +16,7 @@ class Inventory extends Model
 
     protected $fillable = [
         'item_id',
+        'stock_date',
         'period',
         'initial_stock',
         'total_in',
@@ -22,6 +25,7 @@ class Inventory extends Model
     ];
 
     protected $casts = [
+        'stock_date'    => 'date',
         'initial_stock' => 'integer',
         'total_in'      => 'integer',
         'total_out'     => 'integer',
@@ -44,20 +48,42 @@ class Inventory extends Model
     }
 
     /**
-     * Get or create inventory record for a given item and period.
+     * Get or create inventory record for a specific item and date (Y-m-d).
      */
-    public static function getOrCreateForPeriod(string $itemId, string $period): self
+    public static function getOrCreateForDate(string $itemId, string $dateStr): self
     {
-        $inv = self::firstOrCreate(
-            ['item_id' => $itemId, 'period' => $period],
-            ['initial_stock' => 0, 'total_in' => 0, 'total_out' => 0, 'final_stock' => 0]
-        );
+        $dateStr = Carbon::parse($dateStr)->toDateString();
+        $period  = Carbon::parse($dateStr)->format('Y-m');
 
-        // If new period, carry over final_stock from previous period as initial_stock
+        $inventoryForDate = fn () => self::where('item_id', $itemId)
+            ->whereDate('stock_date', $dateStr);
+        $inv = $inventoryForDate()->first();
+
+        if (!$inv) {
+            try {
+                $inv = self::create([
+                    'item_id' => $itemId,
+                    'stock_date' => $dateStr,
+                    'period' => $period,
+                    'initial_stock' => 0,
+                    'total_in' => 0,
+                    'total_out' => 0,
+                    'final_stock' => 0,
+                ]);
+            } catch (UniqueConstraintViolationException $exception) {
+                $inv = $inventoryForDate()->first();
+                if (!$inv) {
+                    throw $exception;
+                }
+            }
+        }
+
+        // If new date record, carry over final_stock from previous date record as initial_stock
         if ($inv->wasRecentlyCreated) {
-            $prevDate    = \Carbon\Carbon::createFromFormat('Y-m', $period)->subMonth();
-            $prevPeriod  = $prevDate->format('Y-m');
-            $prevInv     = self::where('item_id', $itemId)->where('period', $prevPeriod)->first();
+            $prevInv = self::where('item_id', $itemId)
+                ->where('stock_date', '<', $dateStr)
+                ->orderByDesc('stock_date')
+                ->first();
 
             if ($prevInv) {
                 $inv->initial_stock = $prevInv->final_stock;
@@ -67,5 +93,14 @@ class Inventory extends Model
         }
 
         return $inv;
+    }
+
+    /**
+     * Legacy helper: Get or create inventory record for a given item and period (Y-m).
+     */
+    public static function getOrCreateForPeriod(string $itemId, string $period): self
+    {
+        $dateStr = $period . '-01';
+        return self::getOrCreateForDate($itemId, $dateStr);
     }
 }

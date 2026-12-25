@@ -19,5 +19,12 @@ class UserSeeder extends Seeder
             'email'    => 'jaka@gmail.com',
             'password' => Hash::make('password'),
         ]);
+
+        User::create([
+            'name'     => 'Administrator',
+            'username' => 'admin',
+            'email'    => 'admin@bankjatim.co.id',
+            'password' => Hash::make('password'),
+        ]);
     }
 }

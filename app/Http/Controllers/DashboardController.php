@@ -2,7 +2,6 @@
 
 namespace App\Http\Controllers;
 
-use App\Models\Inventory;
 use App\Models\Purchase;
 use App\Models\Sale;
 use Carbon\Carbon;
@@ -13,86 +12,82 @@ class DashboardController extends Controller
 {
     public function index(Request $request)
     {
-        $month = $request->get('month', Carbon::now()->format('Y-m'));
+        $today = Carbon::today();
+        $weekStart = $today->copy()->startOfWeek();
+        $weekEnd = $today->copy()->endOfWeek();
+        $monthStart = $today->copy()->startOfMonth();
+        $previousMonthStart = $monthStart->copy()->subMonth();
+        $comparisonDay = min($today->day, $previousMonthStart->daysInMonth);
 
-        // Parse period
-        try {
-            $periodCarbon = Carbon::createFromFormat('Y-m', $month);
-        } catch (\Exception $e) {
-            $periodCarbon = Carbon::now();
-            $month        = Carbon::now()->format('Y-m');
-        }
-
-        $periodStart = $periodCarbon->copy()->startOfMonth();
-        $periodEnd   = $periodCarbon->copy()->endOfMonth();
-        $targetYear  = $periodCarbon->year;
-
-        // KPI 1: Total Kulaan (Rp) for selected month
-        $totalKulaan = (float) Purchase::whereBetween('transaction_date', [$periodStart, $periodEnd])
+        $totalKulakanMinggu = (float) Purchase::where('transaction_date', '>=', $weekStart->toDateString())
+            ->where('transaction_date', '<', $weekEnd->copy()->addDay()->toDateString())
             ->sum('total_amount');
 
-        // KPI 2: Barang Terjual (Pcs) for selected month
-        $totalTerjual = (int) Sale::whereBetween('transaction_date', [$periodStart, $periodEnd])
-            ->sum('quantity');
+        $currentMonthSales = (float) Sale::where('transaction_date', '>=', $monthStart->toDateString())
+            ->where('transaction_date', '<', $today->copy()->addDay()->toDateString())
+            ->sum('total_amount');
+        $previousMonthSales = (float) Sale::where('transaction_date', '>=', $previousMonthStart->toDateString())
+            ->where('transaction_date', '<', $previousMonthStart->copy()->day($comparisonDay)->addDay()->toDateString())
+            ->sum('total_amount');
+        $salesGrowth = $previousMonthSales > 0
+            ? (($currentMonthSales - $previousMonthSales) / $previousMonthSales) * 100
+            : null;
 
-        // KPI 3: Total Laba (Rp) for selected month
-        $labaQuery = DB::select("
-            SELECT COALESCE(SUM((s.unit_price - COALESCE(p_avg.avg_unit_price, 0)) * s.quantity), 0) as laba
-            FROM sales s
-            LEFT JOIN (
-                SELECT item_id, AVG(unit_price) as avg_unit_price
-                FROM purchases
-                GROUP BY item_id
-            ) p_avg ON s.item_id = p_avg.item_id
-            WHERE s.transaction_date BETWEEN ? AND ?
-        ", [$periodStart->toDateString(), $periodEnd->toDateString()]);
-        $totalLaba = (float) ($labaQuery[0]->laba ?? 0);
+        $profitRow = DB::table('sales as s')
+            ->where('s.transaction_date', '>=', $monthStart->toDateString())
+            ->where('s.transaction_date', '<', $today->copy()->addDay()->toDateString())
+            ->selectRaw('
+                COALESCE(SUM(s.total_amount - (
+                    s.quantity * COALESCE(s.harga_asli, (
+                        SELECT SUM(p.total_amount) / NULLIF(SUM(p.quantity), 0)
+                        FROM purchases p
+                        WHERE p.item_id = s.item_id
+                          AND p.transaction_date <= s.transaction_date
+                    ), 0)
+                )), 0) as profit
+            ')
+            ->first();
+        $totalLaba = (float) ($profitRow->profit ?? 0);
 
-        // KPI 4: Total Stok (Pcs) for selected month
-        $totalStok = (int) Inventory::where('period', $month)->sum('final_stock');
-
-        // Proportions calculation for selected month
-        $grandTotal = $totalKulaan + $totalTerjual + $totalLaba + $totalStok;
-
-        if ($grandTotal > 0) {
-            $propKulaan  = (int) round(($totalKulaan  / $grandTotal) * 100);
-            $propTerjual = (int) round(($totalTerjual / $grandTotal) * 100);
-            $propLaba    = (int) round(($totalLaba    / $grandTotal) * 100);
-            $propStok    = (int) round(($totalStok    / $grandTotal) * 100);
-            $isZero      = false;
-        } else {
-            $propKulaan  = 0;
-            $propTerjual = 0;
-            $propLaba    = 0;
-            $propStok    = 0;
-            $isZero      = true;
+        $yearOptions = range((int) $today->format('Y'), (int) $today->copy()->subYears(9)->format('Y'));
+        $requestedYear = $request->query('year');
+        $year = (int) $today->format('Y');
+        if (
+            is_string($requestedYear)
+            && preg_match('/^\d{4}$/', $requestedYear)
+            && in_array((int) $requestedYear, $yearOptions, true)
+        ) {
+            $year = (int) $requestedYear;
         }
 
-        // Line Chart — 12 Months of the target year (Jan - Des)
-        $monthsAbbr = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Aug', 'Sep', 'Okt', 'Nov', 'Des'];
-        $chartSalesData = [];
-        for ($m = 1; $m <= 12; $m++) {
-            $sum = (float) Sale::whereYear('transaction_date', $targetYear)
-                ->whereMonth('transaction_date', $m)
-                ->sum('total_amount');
-            $chartSalesData[] = $sum;
-        }
+        $chartStart = Carbon::createFromDate($year, 1, 1)->startOfDay();
+        $chartEnd = $chartStart->copy()->addYear();
+        $monthNames = [
+            'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni',
+            'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember',
+        ];
+        $salesByYear = DB::table('sales')
+            ->where('transaction_date', '>=', $chartStart->toDateString())
+            ->where('transaction_date', '<', $chartEnd->toDateString())
+            ->selectRaw('transaction_date, SUM(total_amount) as total')
+            ->groupBy('transaction_date')
+            ->get()
+            ->groupBy(fn ($sale) => Carbon::parse($sale->transaction_date)->format('n'))
+            ->map(fn ($rows) => (float) $rows->sum('total'));
 
-        // Month picker options (last 12 months)
-        $monthOptions = [];
-        for ($i = 0; $i < 12; $i++) {
-            $m = Carbon::now()->subMonths($i);
-            $monthOptions[] = [
-                'value' => $m->format('Y-m'),
-                'label' => $m->translatedFormat('F Y'),
+        $chartMonths = [];
+        for ($month = 1; $month <= 12; $month++) {
+            $chartMonths[] = [
+                'month' => $month,
+                'label' => $monthNames[$month - 1],
+                'sales' => (float) ($salesByYear->get((string) $month, 0)),
             ];
         }
+        $chartMax = max(array_column($chartMonths, 'sales')) ?: 1;
 
         return view('dashboard.index', compact(
-            'totalKulaan', 'totalTerjual', 'totalLaba', 'totalStok',
-            'monthsAbbr', 'chartSalesData',
-            'propKulaan', 'propTerjual', 'propLaba', 'propStok', 'isZero',
-            'month', 'monthOptions'
+            'totalKulakanMinggu', 'totalLaba', 'currentMonthSales', 'previousMonthSales',
+            'salesGrowth', 'chartMonths', 'chartMax', 'year', 'yearOptions', 'today'
         ));
     }
 }

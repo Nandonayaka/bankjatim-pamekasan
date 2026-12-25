@@ -12,8 +12,10 @@ class Sale extends Model
 
     protected $fillable = [
         'item_id',
+        'customer_name',
         'transaction_date',
         'quantity',
+        'harga_asli',
         'unit_price',
         'total_amount',
     ];
@@ -21,6 +23,7 @@ class Sale extends Model
     protected $casts = [
         'transaction_date' => 'date',
         'quantity'         => 'integer',
+        'harga_asli'       => 'decimal:2',
         'unit_price'       => 'decimal:2',
         'total_amount'     => 'decimal:2',
     ];
