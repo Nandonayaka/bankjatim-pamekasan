@@ -30,7 +30,7 @@ class AuthController extends Controller
         // Auto-create default admin user if database users table is empty
         if (User::count() === 0) {
             User::create([
-                'name'     => 'Jaka Kusuma A',
+                'name'     => 'Admin',
                 'username' => 'admin',
                 'email'    => 'admin@bankjatim.co.id',
                 'password' => Hash::make('password'),

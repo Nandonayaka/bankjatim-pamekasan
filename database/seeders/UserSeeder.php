@@ -14,7 +14,7 @@ class UserSeeder extends Seeder
         User::truncate();
 
         User::create([
-            'name'     => 'Jaka Kusuma A',
+            'name'     => 'Admin',
             'username' => 'jaka',
             'email'    => 'jaka@gmail.com',
             'password' => Hash::make('password'),

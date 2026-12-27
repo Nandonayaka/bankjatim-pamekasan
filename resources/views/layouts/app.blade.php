@@ -144,7 +144,7 @@
                 </div>
             </div>
             <div class="app-topbar-actions">
-                <span class="app-user-name">{{ Auth::user()->name }}</span>
+                <span class="app-user-name">Admin</span>
                 <form method="POST" action="{{ route('logout') }}">
                     @csrf
                     <button type="submit" class="app-logout">Keluar</button>

@@ -5,7 +5,7 @@
 
 @section('content')
     <div class="mb-6">
-        <h2 class="text-2xl font-semibold tracking-tight text-slate-900">Selamat datang, {{ Auth::user()->name }}</h2>
+        <h2 class="text-2xl font-semibold tracking-tight text-slate-900">Selamat datang, Admin</h2>
         <p class="mt-1 text-sm text-slate-500">Ringkasan kulakan, laba, dan statistik penjualan bulan ini.</p>
     </div>
 
@@ -74,12 +74,6 @@
             <p class="mt-2 text-right text-[10px] text-slate-400">Bulan</p>
         </div>
     </section>
-
-    <div class="mt-6 flex flex-wrap gap-3">
-        <a href="{{ route('purchases.index') }}" class="rounded-lg bg-[#C8102E] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#a30a25]">Catat kulakan</a>
-        <a href="{{ route('sales.index') }}" class="rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50">Catat penjualan</a>
-        <a href="{{ route('reports.sales') }}" class="rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50">Lihat laporan</a>
-    </div>
 
     <style>
         .monthly-chart-scroll { overflow-x: auto; padding: 2px 1px 5px; }
